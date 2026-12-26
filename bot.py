@@ -16,6 +16,7 @@ ALLOWED_GUILD_ID = 1469104215530934395
 CHANNEL_ID = 1586491137760296991
 DEFAULT_INTRO_FILE = "madebytony.mp3"
 PRESET_INTRO_FILE = "intro1.mp3"
+PRESET_OUTRO_FILE = "outro1.mp3"
 UNLIMITED_ROLE_NAME = "UNLIMITED"
 APIFY_TOKEN = os.environ.get("APIFY_TOKEN", "")
 DATA_FILE = "bot_data.json"
@@ -91,7 +92,7 @@ def render_stitched_audio_fast(
     input_path: str,
     output_path: str,
     intro_paths: list[str] | None = None,
-    outro_path: str | None = None,
+    outro_paths: list[str] | None = None,
     pitch: float = 1.0,
     volume_db: float = 0.0,
     distortion: float = 0.0,
@@ -103,8 +104,10 @@ def render_stitched_audio_fast(
             if p and os.path.exists(p):
                 inputs.append(p)
     inputs.append(input_path)
-    if outro_path and os.path.exists(outro_path):
-        inputs.append(outro_path)
+    if outro_paths:
+        for p in outro_paths:
+            if p and os.path.exists(p):
+                inputs.append(p)
 
     for inp in inputs:
         cmd.extend(["-i", inp])
@@ -182,15 +185,13 @@ class MyBot(commands.Bot):
 
     async def setup_hook(self):
         self.add_view(SaveFileView())
-        global_synced = await self.tree.sync()
-        print(f"Synced {len(global_synced)} global commands.")
-        try:
-            guild = discord.Object(id=ALLOWED_GUILD_ID)
-            self.tree.copy_global_to(guild=guild)
-            guild_synced = await self.tree.sync(guild=guild)
-            print(f"Synced {len(guild_synced)} guild commands to {ALLOWED_GUILD_ID}.")
-        except Exception as e:
-            print(f"Guild sync note (global commands will still work): {e}")
+        guild = discord.Object(id=ALLOWED_GUILD_ID)
+        self.tree.copy_global_to(guild=guild)
+        guild_synced = await self.tree.sync(guild=guild)
+        print(f"Synced {len(guild_synced)} guild commands to {ALLOWED_GUILD_ID}.")
+        self.tree.clear_commands(guild=None)
+        await self.tree.sync()
+        print("Cleared duplicate global commands.")
 
 bot = MyBot()
 
@@ -215,18 +216,22 @@ async def on_ready():
             await guild.leave()
     print(f"Bot is up and operational as: {bot.user}")
 
-@bot.tree.command(name="bypass", description="Process audio/video into MP3 with intro1.mp3, optional custom intro/outro, and effects")
+@bot.tree.command(name="bypass", description="Process audio/video into MP3 with intro1.mp3, outro1.mp3, custom files, and effects")
 @is_correct_channel()
 @app_commands.choices(
     intro_preset=[
         app_commands.Choice(name="intro1.mp3", value="intro1.mp3"),
-    ]
+    ],
+    outro_preset=[
+        app_commands.Choice(name="outro1.mp3", value="outro1.mp3"),
+    ],
 )
 @app_commands.describe(
     file="Audio or video file to process",
     intro_preset="Built-in intro option (intro1.mp3)",
+    outro_preset="Built-in outro option (outro1.mp3)",
     custom_intro="Optional custom intro audio/video file (UNLIMITED role required)",
-    outro="Optional custom outro audio/video file",
+    custom_outro="Optional custom outro audio/video file",
     pitch="Pitch multiplier (e.g. 1.0, 1.1, 1.2)",
     volume_db="Volume boost/cut in dB (e.g. 0.0, 3.0, -5.0)",
     distortion="Distortion amount (0.0 to 4.0)",
@@ -235,8 +240,9 @@ async def bypass_cmd(
     interaction: discord.Interaction,
     file: discord.Attachment,
     intro_preset: app_commands.Choice[str] | None = None,
+    outro_preset: app_commands.Choice[str] | None = None,
     custom_intro: discord.Attachment | None = None,
-    outro: discord.Attachment | None = None,
+    custom_outro: discord.Attachment | None = None,
     pitch: float = 1.0,
     volume_db: float = 0.0,
     distortion: float = 0.0,
@@ -270,13 +276,17 @@ async def bypass_cmd(
         await interaction.response.send_message("Images are not allowed for custom intro.", ephemeral=True)
         return
 
+    if custom_outro and custom_outro.content_type and custom_outro.content_type.startswith("image/"):
+        await interaction.response.send_message("Images are not allowed for custom outro.", ephemeral=True)
+        return
+
     await interaction.response.defer()
 
     os.makedirs("temp_work", exist_ok=True)
     ts = int(time.time() * 1000)
     in_path = f"temp_work/in_{member.id}_{ts}_{file.filename}"
     custom_intro_path = None
-    outro_path = None
+    custom_outro_path = None
     base_name = os.path.splitext(file.filename)[0]
     out_filename = f"{base_name}_stitched.mp3"
     out_path = f"temp_work/{out_filename}"
@@ -284,26 +294,31 @@ async def bypass_cmd(
     try:
         await file.save(in_path)
 
+        # Play intro1.mp3 / custom intro FIRST, then madebytony.mp3 server intro
         intro_list = []
-        if os.path.exists(DEFAULT_INTRO_FILE):
-            intro_list.append(DEFAULT_INTRO_FILE)
         if intro_preset and os.path.exists(intro_preset.value):
             intro_list.append(intro_preset.value)
         if custom_intro:
             custom_intro_path = f"temp_work/intro_{member.id}_{ts}_{custom_intro.filename}"
             await custom_intro.save(custom_intro_path)
             intro_list.append(custom_intro_path)
+        if os.path.exists(DEFAULT_INTRO_FILE):
+            intro_list.append(DEFAULT_INTRO_FILE)
 
-        if outro:
-            outro_path = f"temp_work/outro_{member.id}_{ts}_{outro.filename}"
-            await outro.save(outro_path)
+        outro_list = []
+        if outro_preset and os.path.exists(outro_preset.value):
+            outro_list.append(outro_preset.value)
+        if custom_outro:
+            custom_outro_path = f"temp_work/outro_{member.id}_{ts}_{custom_outro.filename}"
+            await custom_outro.save(custom_outro_path)
+            outro_list.append(custom_outro_path)
 
         await asyncio.to_thread(
             render_stitched_audio_fast,
             in_path,
             out_path,
             intro_list,
-            outro_path,
+            outro_list,
             pitch,
             volume_db,
             distortion,
