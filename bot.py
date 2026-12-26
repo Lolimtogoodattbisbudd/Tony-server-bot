@@ -24,7 +24,6 @@ DAILY_LIMIT = 5
 user_uses = defaultdict(list)
 bonus_uses = defaultdict(int)
 
-
 def load_stats():
     if not os.path.exists(DATA_FILE):
         return
@@ -37,7 +36,6 @@ def load_stats():
             bonus_uses[int(k)] = int(v)
     except Exception as e:
         print(f"Failed to load stats: {e}")
-
 
 def save_stats():
     payload = {
@@ -52,7 +50,6 @@ def save_stats():
     except Exception as e:
         print(f"Failed to save stats: {e}")
 
-
 def get_remaining_uses(user_id: int) -> tuple[int, int]:
     now_ts = datetime.now(timezone.utc).timestamp()
     cutoff = now_ts - 86400
@@ -64,7 +61,6 @@ def get_remaining_uses(user_id: int) -> tuple[int, int]:
     extra = bonus_uses[user_id]
     next_reset = int(min(user_uses[user_id]) + 86400) if user_uses[user_id] else 0
     return base_remaining + extra, next_reset
-
 
 def has_unlimited_role(member: discord.Member) -> bool:
     target = unicodedata.normalize("NFKC", UNLIMITED_ROLE_NAME).upper()
@@ -90,7 +86,6 @@ class SaveFileView(discord.ui.View):
             file=discord.File(io.BytesIO(file_bytes), filename=attachment.filename),
             ephemeral=True,
         )
-
 
 def render_stitched_audio_fast(
     input_path: str,
@@ -140,7 +135,6 @@ def render_stitched_audio_fast(
     if res.returncode != 0:
         raise RuntimeError(res.stderr.strip() or "FFmpeg processing failed.")
 
-
 async def query_shazam_apify(audio_bytes: bytes, filename: str) -> dict:
     try:
         from shazamio import Shazam
@@ -188,13 +182,17 @@ class MyBot(commands.Bot):
 
     async def setup_hook(self):
         self.add_view(SaveFileView())
-        guild = discord.Object(id=ALLOWED_GUILD_ID)
-        self.tree.copy_global_to(guild=guild)
-        await self.tree.sync(guild=guild)
-
+        global_synced = await self.tree.sync()
+        print(f"Synced {len(global_synced)} global commands.")
+        try:
+            guild = discord.Object(id=ALLOWED_GUILD_ID)
+            self.tree.copy_global_to(guild=guild)
+            guild_synced = await self.tree.sync(guild=guild)
+            print(f"Synced {len(guild_synced)} guild commands to {ALLOWED_GUILD_ID}.")
+        except Exception as e:
+            print(f"Guild sync note (global commands will still work): {e}")
 
 bot = MyBot()
-
 
 def is_correct_channel():
     async def predicate(interaction: discord.Interaction) -> bool:
@@ -209,7 +207,6 @@ def is_correct_channel():
         return True
     return app_commands.check(predicate)
 
-
 @bot.event
 async def on_ready():
     load_stats()
@@ -217,7 +214,6 @@ async def on_ready():
         if guild.id != ALLOWED_GUILD_ID:
             await guild.leave()
     print(f"Bot is up and operational as: {bot.user}")
-
 
 @bot.tree.command(name="bypass", description="Process audio/video into MP3 with intro1.mp3, optional custom intro/outro, and effects")
 @is_correct_channel()
@@ -393,7 +389,6 @@ async def copyright_check_cmd(interaction: discord.Interaction, file: discord.At
     embed.set_footer(text=f"{interaction.user.name} bypassing • Powered by Shazam via Apify")
 
     await interaction.followup.send(embed=embed)
-
 
 if __name__ == "__main__":
     token = os.environ.get("DISCORD_TOKEN")
