@@ -8,6 +8,7 @@ import subprocess
 import unicodedata
 from datetime import datetime, timezone
 from collections import defaultdict
+from PIL import Image
 import discord
 from discord import app_commands
 from discord.ext import commands
@@ -87,6 +88,17 @@ class SaveFileView(discord.ui.View):
             file=discord.File(io.BytesIO(file_bytes), filename=attachment.filename),
             ephemeral=True,
         )
+
+def squish_image_bytes(raw_bytes: bytes, target_height: int) -> bytes:
+    with Image.open(io.BytesIO(raw_bytes)) as img:
+        if img.mode not in ("RGB", "RGBA"):
+            img = img.convert("RGBA")
+        width, _ = img.size
+        resized = img.resize((width, target_height), Image.Resampling.BILINEAR)
+        out = io.BytesIO()
+        resized.save(out, format="PNG")
+        out.seek(0)
+        return out.read()
 
 def render_stitched_audio_fast(
     input_path: str,
@@ -185,13 +197,11 @@ class MyBot(commands.Bot):
 
     async def setup_hook(self):
         self.add_view(SaveFileView())
-        guild = discord.Object(id=ALLOWED_GUILD_ID)
-        self.tree.copy_global_to(guild=guild)
-        guild_synced = await self.tree.sync(guild=guild)
-        print(f"Synced {len(guild_synced)} guild commands to {ALLOWED_GUILD_ID}.")
-        self.tree.clear_commands(guild=None)
-        await self.tree.sync()
-        print("Cleared duplicate global commands.")
+        try:
+            synced = await self.tree.sync()
+            print(f"Synced {len(synced)} global commands.")
+        except Exception as e:
+            print(f"Global sync error: {e}")
 
 bot = MyBot()
 
@@ -211,10 +221,20 @@ def is_correct_channel():
 @bot.event
 async def on_ready():
     load_stats()
+    print(f"Bot is up and operational as: {bot.user} (ID: {bot.user.id})")
     for guild in bot.guilds:
         if guild.id != ALLOWED_GUILD_ID:
             await guild.leave()
-    print(f"Bot is up and operational as: {bot.user}")
+    try:
+        guild_obj = discord.Object(id=ALLOWED_GUILD_ID)
+        bot.tree.copy_global_to(guild=guild_obj)
+        guild_synced = await bot.tree.sync(guild=guild_obj)
+        print(f"Synced {len(guild_synced)} guild commands to {ALLOWED_GUILD_ID}.")
+        bot.tree.clear_commands(guild=None)
+        await bot.tree.sync()
+        print("Cleared duplicate global commands.")
+    except Exception as e:
+        print(f"Guild sync note (global commands remain active): {e}")
 
 @bot.tree.command(name="bypass", description="Process audio/video into MP3 with intro1.mp3, outro1.mp3, custom files, and effects")
 @is_correct_channel()
@@ -342,9 +362,63 @@ async def bypass_cmd(
     except Exception as e:
         await interaction.followup.send(f"Processing failed: `{e}`", ephemeral=True)
     finally:
-        for p in (in_path, out_path, custom_intro_path, outro_path):
+        for p in (in_path, out_path, custom_intro_path, custom_outro_path):
             if p and os.path.exists(p):
                 os.remove(p)
+@bot.tree.command(name="decal", description="Squish an image into a horizontal strip (UNLIMITED role required)")
+@is_correct_channel()
+@app_commands.choices(
+    height=[
+        app_commands.Choice(name="45px", value=45),
+        app_commands.Choice(name="50px", value=50),
+        app_commands.Choice(name="55px", value=55),
+        app_commands.Choice(name="60px", value=60),
+        app_commands.Choice(name="65px", value=65),
+        app_commands.Choice(name="70px", value=70),
+        app_commands.Choice(name="75px", value=75),
+        app_commands.Choice(name="80px", value=80),
+        app_commands.Choice(name="85px", value=85),
+        app_commands.Choice(name="90px", value=90),
+        app_commands.Choice(name="95px", value=95),
+        app_commands.Choice(name="100px", value=100),
+    ]
+)
+@app_commands.describe(
+    image="Image file to squish into a decal strip",
+    height="Forced pixel height (45px - 100px, default 60px)",
+)
+async def decal_cmd(
+    interaction: discord.Interaction,
+    image: discord.Attachment,
+    height: app_commands.Choice[int] | None = None,
+):
+    member = interaction.user
+    if not isinstance(member, discord.Member) or not has_unlimited_role(member):
+        await interaction.response.send_message(
+            "Access Denied: You need the **UNLIMITED** role to use `/decal`.", ephemeral=True
+        )
+        return
+
+    if not image.content_type or not image.content_type.startswith("image/"):
+        await interaction.response.send_message("Please upload a valid image file.", ephemeral=True)
+        return
+
+    await interaction.response.defer()
+    target_height = height.value if height else 60
+    raw_bytes = await image.read()
+
+    try:
+        squished_bytes = await asyncio.to_thread(squish_image_bytes, raw_bytes, target_height)
+        base_name = os.path.splitext(image.filename)[0]
+        out_name = f"{base_name}_decal_{target_height}px.png"
+        await interaction.followup.send(
+            content=f"**Done!** Squished `{image.filename}` to **{target_height}px** height:",
+            file=discord.File(io.BytesIO(squished_bytes), filename=out_name),
+            view=SaveFileView(),
+        )
+    except Exception as e:
+        await interaction.followup.send(f"Failed to process image: `{e}`", ephemeral=True)
+
 @bot.tree.command(name="copyright_check", description="Check an audio or video file for copyright matches using Shazam")
 @is_correct_channel()
 @app_commands.describe(file="Audio or video file to scan for copyright")
